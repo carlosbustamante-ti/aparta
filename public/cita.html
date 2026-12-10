@@ -3,12 +3,18 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Tu cita · Aparta</title>
+<link rel="preload" href="/fonts/dmsans-var.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/styles.css">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<meta name="theme-color" content="#0F5C45">
 </head>
 <body>
 <main class="wrap">
   <header class="top">
-    <a class="logo" href="/">apar<span>ta</span></a>
+    <a class="logo" href="/"><img src="/brand/aparta-horizontal-color.svg" alt="Aparta" width="84" height="30"></a>
     <span class="pill" id="pill">…</span>
   </header>
 
@@ -16,36 +22,39 @@
   <section class="card hidden" id="pending">
     <h1>Paga tu anticipo</h1>
     <p class="sub" id="pendSub"></p>
+    <div class="wait" style="margin-top:16px" role="status">
+      <svg class="hold" width="44" height="44" viewBox="0 0 256 256" aria-hidden="true"><path fill="#0F5C45" fill-rule="evenodd" d="M128 24A104 104 0 1 1 127.99 24ZM128 56A72 72 0 1 0 128.01 56Z"/><path id="holdWedge" fill="#F2A516" d="M128 128V70A58 58 0 0 1 186 128Z"/></svg>
+      <span><strong>Esperando tu pago</strong><small>Te guardamos el lugar · <span id="timer" class="num">15:00</span></small></span>
+    </div>
     <div id="qrBox" class="hidden center">
-      <img class="qr" id="qr" alt="Código QR de cobro CoDi">
+      <div id="qrSlot"></div>
       <ol class="how">
-        <li>Abre la app de tu banco y entra a <strong>CoDi</strong> (o "Pagar con QR").</li>
-        <li>Escanea el código. Si estás en el celular, haz captura y elige "Importar QR".</li>
-        <li>Autoriza el pago. Aquí se confirma solo.</li>
+        <li>Abre la app de tu banco y entra a <strong>CoDi</strong> o <strong>Pagar con QR</strong>.</li>
+        <li>Escanea el código. Si lo ves en tu celular, toma captura y usa <strong>Importar QR</strong>.</li>
+        <li>Autoriza el pago. Esta página se confirma sola.</li>
       </ol>
     </div>
     <div id="pushBox" class="hidden">
-      <p>Te enviamos un <strong>cobro CoDi a tu celular</strong> <span id="pushPhone"></span>. Abre la notificación de tu banco y autorízalo.</p>
+      <p style="margin:14px 0 0">Te enviamos un <strong>cobro CoDi a tu celular</strong>. Abre la notificación de tu banco y autorízalo; esta página se confirma sola.</p>
     </div>
     <div class="summary"><span id="sumSvc"></span><span class="price"><strong id="sumAmt"></strong><small class="muted">anticipo</small></span></div>
-    <div class="status" aria-live="polite"><span class="dot"></span><span>Esperando tu pago… <span class="timer" id="timer"></span></span></div>
     <div class="mock hidden" id="mockBox">Modo de prueba local: no hay API key de pey configurada.
       <button class="btn ghost" id="mockPay" style="margin-top:8px">Simular pago recibido</button></div>
   </section>
 
   <!-- Confirmada -->
   <section class="card done hidden" id="confirmed">
-    <div class="check"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
+    <svg class="badge" viewBox="0 0 256 256" aria-hidden="true"><path fill="#0F5C45" fill-rule="evenodd" d="M128 24A104 104 0 1 1 127.99 24ZM128 56A72 72 0 1 0 128.01 56Z"/><path class="wedge" fill="#F2A516" d="M128 128V70A58 58 0 0 1 186 128Z"/></svg>
     <h1>¡Tu cita está confirmada!</h1>
     <p class="sub" id="confSub"></p>
-    <p style="margin:16px 0 4px" class="muted">Tu código</p>
+    <p style="margin:18px 0 2px" class="muted">Tu código de cita</p>
     <div class="code" id="code"></div>
     <div class="summary" style="text-align:left"><span id="confSvc"></span><span class="price"><strong id="confAmt"></strong><small class="muted">anticipo pagado</small></span></div>
     <div class="grid2">
       <a class="btn wa" id="wa" target="_blank" rel="noopener">Avisar por WhatsApp</a>
-      <a class="btn ghost" id="ics">Agregar al calendario</a>
+      <a class="btn ghost" id="ics" download>Agregar al calendario</a>
     </div>
-    <p class="muted" style="font-size:14px;margin-top:14px" id="rest"></p>
+    <p class="muted" style="font-size:15px;margin:16px 0 0" id="rest"></p>
   </section>
 
   <!-- Expirada -->
@@ -57,7 +66,7 @@
 </main>
 <script>
 const $ = (s) => document.querySelector(s);
-const fmt = (n) => n.toLocaleString('es-MX', { style: 'currency', currency: 'MXN' });
+const fmt = (n) => n.toLocaleString('es-MX', { style: 'currency', currency: 'MXN', minimumFractionDigits: 2 });
 const id = new URLSearchParams(location.search).get('id');
 let b, tick;
 const fdate = (d, t) => new Date(d + 'T12:00:00Z').toLocaleDateString('es-MX',{weekday:'long',day:'numeric',month:'long',timeZone:'UTC'}) + ', ' + t;
@@ -87,13 +96,19 @@ function render() {
   $('#pendSub').textContent = `Apartamos tu lugar con ${b.business.name} el ${when}.`;
   $('#sumSvc').innerHTML = `<strong>${b.service.name}</strong><br><span class="muted">${b.name}</span>`;
   $('#sumAmt').textContent = fmt(b.deposit);
-  if (b.method === 'qr') { $('#qrBox').classList.remove('hidden'); $('#qr').src = b.qrImage; }
+  if (b.method === 'qr') { $('#qrBox').classList.remove('hidden'); if (b.qrImage && !$('#qr')) { const img = new Image(264, 264); img.id = 'qr'; img.className = 'qr'; img.alt = 'Código QR del cobro CoDi de tu anticipo'; img.src = b.qrImage; $('#qrSlot').append(img); } }
   else { $('#pushBox').classList.remove('hidden'); }
   clearInterval(tick);
-  tick = setInterval(() => {
-    const s = Math.max(0, Math.round((b.holdUntil - Date.now()) / 1000));
-    $('#timer').textContent = `· ${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;
-  }, 1000);
+  // El "cuarto apartado" del logo se va consumiendo con los 15 minutos del apartado.
+  const total = Math.max(1, b.holdUntil - b.createdAt || 900000);
+  const step = () => {
+    const ms = Math.max(0, b.holdUntil - Date.now()), s = Math.round(ms / 1000);
+    $('#timer').textContent = `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;
+    const a = (Math.PI / 2) * Math.min(1, ms / total), r = 58;
+    const x = 128 + r * Math.sin(a), y = 128 - r * Math.cos(a);
+    $('#holdWedge').setAttribute('d', ms <= 0 ? '' : `M128 128V70A58 58 0 0 1 ${x.toFixed(2)} ${y.toFixed(2)}Z`);
+  };
+  step(); tick = setInterval(step, 1000);
 }
 
 async function load() {

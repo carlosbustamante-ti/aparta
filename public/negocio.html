@@ -3,12 +3,18 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Panel del negocio · Aparta</title>
+<link rel="preload" href="/fonts/dmsans-var.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/styles.css">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<meta name="theme-color" content="#0F5C45">
 </head>
 <body>
 <main class="wrap wide">
   <header class="top">
-    <a class="logo" href="/">apar<span>ta</span> <span class="muted" style="font-weight:600;font-size:14px">· panel del negocio</span></a>
+    <a class="logo" href="/negocio"><img src="/brand/aparta-horizontal-color.svg" alt="Aparta" width="84" height="30"><span>Panel del negocio</span></a>
     <span class="pill" id="live">Conectando…</span>
   </header>
 
@@ -22,20 +28,20 @@
     <div class="kpis">
       <div class="kpi"><small>Citas confirmadas</small><strong id="kConf">0</strong></div>
       <div class="kpi"><small>Esperando pago</small><strong id="kPend">0</strong></div>
-      <div class="kpi"><small>Anticipos cobrados</small><strong id="kCash">$0</strong></div>
+      <div class="kpi hl"><small>Anticipos cobrados</small><strong id="kCash">$0</strong></div>
     </div>
     <section class="card">
       <div class="toolbar">
         <h2 style="margin:0">Agenda</h2>
         <div style="display:flex;gap:8px">
-          <a class="btn ghost" href="/" target="_blank">Link para clientes</a>
-          <button class="btn ghost" id="reconcile">Conciliar con pey</button>
+          <button class="btn ghost sm" id="copyLink">Copiar link para clientes</button>
+          <button class="btn ghost sm" id="reconcile">Conciliar con pey</button>
         </div>
       </div>
       <div style="overflow-x:auto">
-      <table>
+      <table class="agenda">
         <thead><tr><th>Fecha</th><th>Hora</th><th>Cliente</th><th>Servicio</th><th>Anticipo</th><th>Estado</th><th class="hide-sm">Pago CoDi</th><th></th></tr></thead>
-        <tbody id="rows"><tr><td colspan="8" class="muted">Sin citas todavía.</td></tr></tbody>
+        <tbody id="rows"><tr><td colspan="8" class="empty">Cargando agenda…</td></tr></tbody>
       </table>
       </div>
     </section>
@@ -71,8 +77,8 @@ async function load() {
       <td>${fmt(b.deposit)}</td>
       <td>${badge(b)}</td>
       <td class="hide-sm"><small class="muted">${b.method==='push'?'Push':'QR'} · ${b.code}${b.paidAt?'<br>'+new Date(b.paidAt).toLocaleTimeString('es-MX',{hour:'2-digit',minute:'2-digit'}):''}</small></td>
-      <td>${b.status==='confirmed'?`<button class="btn ghost" style="padding:6px 10px;width:auto" data-att="${b.id}">${b.attended?'✓ Llegó':'Marcar llegó'}</button>`:''}</td>
-    </tr>`).join('') : '<tr><td colspan="8" class="muted">Sin citas todavía. Comparte tu link con tus clientes.</td></tr>';
+      <td>${b.status==='confirmed'?`<button class="btn ghost sm" data-att="${b.id}" aria-pressed="${!!b.attended}">${b.attended?'Llegó':'Marcar que llegó'}</button>`:''}</td>
+    </tr>`).join('') : '<tr><td colspan="8" class="empty">Aún no hay citas. Copia tu link y compártelo con tus clientes por WhatsApp.</td></tr>';
   return true;
 }
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -86,7 +92,7 @@ async function start() {
   es.onerror = () => { $('#live').textContent = 'Reconectando…'; $('#live').className = 'pill warn'; };
   es.addEventListener('update', (e) => {
     const b = JSON.parse(e.data); flashId = b.id;
-    if (b.status === 'confirmed') toast(`💸 Anticipo recibido: ${b.name} · ${b.time}`);
+    if (b.status === 'confirmed') toast(`Anticipo recibido: ${b.name}, ${b.time}`);
     load();
   });
 }
@@ -94,9 +100,15 @@ $('#loginForm').onsubmit = (e) => { e.preventDefault(); key = $('#pw').value; se
   load().then(ok => { if (ok) start(); else $('#loginErr').textContent = 'Contraseña incorrecta.'; }); };
 $('#rows').onclick = async (e) => { const b = e.target.closest('[data-att]'); if (!b) return;
   await fetch(`/api/admin/bookings/${b.dataset.att}/attended?key=${encodeURIComponent(key)}`, { method: 'POST' }); load(); };
+$('#copyLink').onclick = async () => {
+  const url = location.origin + '/';
+  try { await navigator.clipboard.writeText(url); toast('Link copiado: ' + url); } catch { toast(url); }
+};
 $('#reconcile').onclick = async () => {
+  $('#reconcile').disabled = true; $('#reconcile').textContent = 'Conciliando…';
   const r = await fetch(`/api/admin/reconcile?key=${encodeURIComponent(key)}`, { method: 'POST' }).then(r => r.json());
-  toast(r.error ? 'Error: ' + r.error : `Conciliado: ${r.paid} pagos en pey, ${r.fixed} citas actualizadas`); load();
+  toast(r.error ? 'No pudimos conciliar con pey. Intenta en un momento.' : `Listo: ${r.paid} pagos en pey, ${r.fixed} citas actualizadas`);
+  $('#reconcile').disabled = false; $('#reconcile').textContent = 'Conciliar con pey'; load();
 };
 start();
 </script>

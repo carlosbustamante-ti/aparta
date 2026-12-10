@@ -33,7 +33,7 @@ function publicBooking(b) {
     id: b.id, code: b.code, status: b.status, method: b.method,
     service: s ? { name: s.name, minutes: s.minutes, price: s.price } : null,
     date: b.date, time: b.time, name: b.name, deposit: b.deposit,
-    holdUntil: b.holdUntil, paidAt: b.paidAt, qrImage: b.qrImage,
+    holdUntil: b.holdUntil, createdAt: b.createdAt, paidAt: b.paidAt, qrImage: b.qrImage,
     business: { name: db.business.name, address: db.business.address, whatsapp: db.business.whatsapp },
   };
 }
