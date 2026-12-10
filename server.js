@@ -1,0 +1,312 @@
+import 'dotenv/config';
+import express from 'express';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import QRCode from 'qrcode';
+import { Webhook } from 'standardwebhooks';
+import db, { save } from './lib/store.js';
+import * as pey from './lib/pey.js';
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+const PUBLIC_URL = (process.env.PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'demo1234';
+const TZ = 'America/Mexico_City';
+
+// ---------- utilidades ----------
+const toMin = (hhmm) => { const [h, m] = hhmm.split(':').map(Number); return h * 60 + m; };
+const toHHMM = (min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+function nowMx() {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    .formatToParts(new Date()).map(x => [x.type, x.value]));
+  return { date: `${p.year}-${p.month}-${p.day}`, min: Number(p.hour) * 60 + Number(p.minute) };
+}
+const service = (id) => db.services.find(s => s.id === id);
+const isActive = (b) => b.status === 'confirmed' || (b.status === 'pending' && b.holdUntil > Date.now());
+
+function publicBooking(b) {
+  const s = service(b.serviceId);
+  return {
+    id: b.id, code: b.code, status: b.status, method: b.method,
+    service: s ? { name: s.name, minutes: s.minutes, price: s.price } : null,
+    date: b.date, time: b.time, name: b.name, deposit: b.deposit,
+    holdUntil: b.holdUntil, paidAt: b.paidAt, qrImage: b.qrImage,
+    business: { name: db.business.name, address: db.business.address, whatsapp: db.business.whatsapp },
+  };
+}
+
+// ---------- tiempo real (SSE) ----------
+const subs = new Map(); // bookingId -> Set(res) ; 'admin' -> Set(res)
+function subscribe(key, res) {
+  res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+  res.flushHeaders();
+  res.write(': ok\n\n');
+  if (!subs.has(key)) subs.set(key, new Set());
+  subs.get(key).add(res);
+  const ping = setInterval(() => res.write(': ping\n\n'), 25000);
+  res.on('close', () => { clearInterval(ping); subs.get(key)?.delete(res); });
+}
+function emit(key, event, data) {
+  for (const res of subs.get(key) || []) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+// ---------- confirmación (la reacción al pago) ----------
+function confirmBooking(b, { source, transactionId, amount, trackingKey, datePaid }) {
+  if (b.status === 'confirmed') return false; // idempotente
+  if (amount != null && Number(amount) + 1e-9 < b.deposit) {
+    b.events.push({ at: Date.now(), type: 'underpaid', amount, source });
+    save();
+    return false;
+  }
+  b.status = 'confirmed';
+  b.paidAt = datePaid ? Number(datePaid) * 1000 : Date.now();
+  b.transactionId = transactionId || b.transactionId;
+  b.trackingKey = trackingKey || b.trackingKey;
+  b.events.push({ at: Date.now(), type: 'paid', source, amount });
+  save();
+  console.log(`[aparta] cita ${b.code} CONFIRMADA vía ${source}`);
+  emit(b.id, 'confirmed', publicBooking(b));
+  emit('admin', 'update', b);
+  return true;
+}
+
+// ---------- webhook de pey (cuerpo crudo, antes de express.json) ----------
+app.post('/webhooks/pey', express.raw({ type: '*/*', limit: '1mb' }), (req, res) => {
+  const raw = req.body.toString('utf8');
+  let evt;
+  try {
+    if (process.env.PEY_WEBHOOK_SECRET) {
+      evt = new Webhook(process.env.PEY_WEBHOOK_SECRET).verify(raw, {
+        'webhook-id': req.get('webhook-id'),
+        'webhook-timestamp': req.get('webhook-timestamp'),
+        'webhook-signature': req.get('webhook-signature'),
+      });
+    } else if (pey.MOCK) {
+      evt = JSON.parse(raw);
+    } else {
+      console.warn('[webhook] falta PEY_WEBHOOK_SECRET: rechazado');
+      return res.status(401).end();
+    }
+  } catch (e) {
+    console.warn('[webhook] firma inválida', e.message);
+    return res.status(401).end();
+  }
+
+  const wid = req.get('webhook-id');
+  if (wid && db.webhookIds.includes(wid)) return res.status(200).json({ ok: true, duplicate: true });
+  if (wid) { db.webhookIds.push(wid); db.webhookIds = db.webhookIds.slice(-500); }
+
+  const d = evt.data || evt; // tolera payload plano o envuelto
+  const type = evt.type || d.type;
+  console.log('[webhook]', type, d.transactionId || d.paymentLinkId || '');
+
+  if (type === 'codi.qr.payment_received' || type === 'codi.pn.payment_received') {
+    const meta = d.metadata || {};
+    const b = db.bookings.find(x =>
+      (meta.bookingId && x.id === String(meta.bookingId)) ||
+      (d.codiQrId && x.idc === d.codiQrId) ||
+      (d.transactionId && x.transactionId === d.transactionId));
+    if (b) confirmBooking(b, { source: 'webhook', transactionId: d.transactionId, amount: d.amount, trackingKey: meta.trackingKey, datePaid: d.datePaid });
+    else console.warn('[webhook] pago sin cita asociada', d.transactionId);
+  }
+  save();
+  res.status(200).json({ ok: true });
+});
+
+app.use(express.json({ limit: '100kb' }));
+app.use(express.static(path.resolve('public'), { extensions: ['html'] }));
+
+// ---------- API pública ----------
+app.get('/api/health', (_req, res) => res.json({ ok: true, mock: pey.MOCK }));
+
+app.get('/api/config', (_req, res) => res.json({ business: db.business, services: db.services, mock: pey.MOCK }));
+
+app.get('/api/slots', (req, res) => {
+  const { date, serviceId } = req.query;
+  const s = service(serviceId);
+  if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return res.status(400).json({ error: 'Parámetros inválidos' });
+  const dow = new Date(date + 'T12:00:00Z').getUTCDay();
+  if (!db.business.days.includes(dow)) return res.json({ slots: [] });
+  const now = nowMx();
+  if (date < now.date) return res.json({ slots: [] });
+  const taken = db.bookings.filter(b => b.date === date && isActive(b))
+    .map(b => [toMin(b.time), toMin(b.time) + (service(b.serviceId)?.minutes || 30)]);
+  const slots = [];
+  for (let t = toMin(db.business.open); t + s.minutes <= toMin(db.business.close); t += 30) {
+    if (date === now.date && t <= now.min + 30) continue;
+    const busy = taken.some(([a, z]) => t < z && t + s.minutes > a);
+    slots.push({ time: toHHMM(t), available: !busy });
+  }
+  res.json({ slots });
+});
+
+let counter = db.bookings.length;
+app.post('/api/bookings', async (req, res) => {
+  try {
+    const { serviceId, date, time, name, phone, method } = req.body || {};
+    const s = service(serviceId);
+    const cleanPhone = String(phone || '').replace(/\D/g, '').slice(-10);
+    if (!s || !date || !/^\d{2}:\d{2}$/.test(time || '') || !String(name || '').trim()) return res.status(400).json({ error: 'Completa servicio, fecha, hora y nombre.' });
+    if (method === 'push' && cleanPhone.length !== 10) return res.status(400).json({ error: 'Para cobro al celular necesitas un número de 10 dígitos.' });
+
+    const t = toMin(time);
+    const clash = db.bookings.some(b => b.date === date && isActive(b) &&
+      t < toMin(b.time) + (service(b.serviceId)?.minutes || 30) && t + s.minutes > toMin(b.time));
+    if (clash) return res.status(409).json({ error: 'Ese horario se acaba de ocupar. Elige otro.' });
+
+    counter += 1;
+    const id = crypto.randomUUID();
+    const code = 'AP-' + crypto.randomBytes(3).toString('hex').toUpperCase();
+    const numRef = String(1000000 + (counter % 9000000)).slice(-7);
+    const holdMs = db.business.holdMinutes * 60 * 1000;
+    const concept = `Anticipo ${s.name} ${date} ${time}`.slice(0, 60);
+    const metadata = { bookingId: id, code, serviceId: s.id, date, time };
+
+    const b = {
+      id, code, serviceId: s.id, date, time, name: String(name).trim().slice(0, 80), phone: cleanPhone,
+      method: method === 'push' ? 'push' : 'qr', deposit: s.deposit, status: 'pending',
+      createdAt: Date.now(), holdUntil: Date.now() + holdMs, numRef, events: [],
+    };
+
+    if (b.method === 'push') {
+      const r = await pey.createPush({ amount: s.deposit, phoneNumber: cleanPhone, concept, expiration: holdMs / 1000, numRef, metadata });
+      b.transactionId = r.transactionId; b.codiId = r.codiId;
+    } else {
+      const r = await pey.createQr({ amount: s.deposit, concept, expiration: holdMs / 1000, numRef, metadata });
+      b.idc = r.id;
+      b.qrImage = r.qrImage
+        ? (r.qrImage.startsWith('data:') ? r.qrImage : `data:image/png;base64,${r.qrImage}`)
+        : await QRCode.toDataURL(r.qrString, { errorCorrectionLevel: 'M', margin: 4, width: 360 });
+    }
+    b.events.push({ at: Date.now(), type: 'charge_created', method: b.method });
+    db.bookings.push(b);
+    save();
+    emit('admin', 'update', b);
+    res.status(201).json(publicBooking(b));
+  } catch (e) {
+    console.error(e);
+    res.status(502).json({ error: 'No pudimos generar el cobro CoDi. Intenta de nuevo.', detail: e.type, requestId: e.requestId });
+  }
+});
+
+app.get('/api/bookings/:id', (req, res) => {
+  const b = db.bookings.find(x => x.id === req.params.id);
+  if (!b) return res.status(404).json({ error: 'No encontrada' });
+  res.json(publicBooking(b));
+});
+
+app.get('/api/bookings/:id/events', (req, res) => {
+  if (!db.bookings.some(x => x.id === req.params.id)) return res.status(404).end();
+  subscribe(req.params.id, res);
+});
+
+app.get('/api/bookings/:id/ics', (req, res) => {
+  const b = db.bookings.find(x => x.id === req.params.id && x.status === 'confirmed');
+  if (!b) return res.status(404).end();
+  const s = service(b.serviceId);
+  const start = b.date.replace(/-/g, '') + 'T' + b.time.replace(':', '') + '00';
+  const endMin = toMin(b.time) + s.minutes;
+  const end = b.date.replace(/-/g, '') + 'T' + toHHMM(endMin).replace(':', '') + '00';
+  const ics = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Aparta//ES', 'BEGIN:VEVENT',
+    `UID:${b.id}@aparta`, `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}Z`,
+    `DTSTART;TZID=${TZ}:${start}`, `DTEND;TZID=${TZ}:${end}`,
+    `SUMMARY:${s.name} - ${db.business.name}`, `LOCATION:${db.business.address}`,
+    `DESCRIPTION:Cita ${b.code}. Anticipo pagado con CoDi: $${b.deposit}.`, 'END:VEVENT', 'END:VCALENDAR',
+  ].join('\r\n');
+  res.set({ 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': `attachment; filename="cita-${b.code}.ics"` }).send(ics);
+});
+
+// ---------- panel del negocio ----------
+function adminAuth(req, res, next) {
+  const [, b64] = (req.get('authorization') || '').split(' ');
+  const [, pass] = Buffer.from(b64 || '', 'base64').toString().split(':');
+  const q = req.query.key;
+  if (pass === ADMIN_PASSWORD || q === ADMIN_PASSWORD) return next();
+  res.set('WWW-Authenticate', 'Basic realm="Aparta"').status(401).json({ error: 'No autorizado' });
+}
+
+app.get('/api/admin/bookings', adminAuth, (_req, res) => {
+  const list = [...db.bookings].sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time))
+    .map(b => ({ ...b, qrImage: undefined, expired: b.status === 'pending' && b.holdUntil <= Date.now() }));
+  const confirmed = db.bookings.filter(b => b.status === 'confirmed');
+  res.json({
+    bookings: list,
+    stats: {
+      confirmed: confirmed.length,
+      pending: db.bookings.filter(b => b.status === 'pending' && b.holdUntil > Date.now()).length,
+      collected: confirmed.reduce((s, b) => s + b.deposit, 0),
+    },
+    mock: pey.MOCK,
+  });
+});
+app.get('/api/admin/events', adminAuth, (_req, res) => subscribe('admin', res));
+
+app.post('/api/admin/bookings/:id/attended', adminAuth, (req, res) => {
+  const b = db.bookings.find(x => x.id === req.params.id);
+  if (!b) return res.status(404).end();
+  b.attended = !b.attended; save(); emit('admin', 'update', b);
+  res.json({ ok: true });
+});
+
+// Conciliación: compara las transacciones PAID de la API key con las citas
+app.post('/api/admin/reconcile', adminAuth, async (_req, res) => {
+  try {
+    let token = null, pages = 0, fixed = 0, paid = 0;
+    do {
+      const r = await pey.listTransactions(token);
+      for (const t of pey.itemsOf(r)) {
+        if (t.status !== 'PAID') continue;
+        paid++;
+        const meta = t.metadata || {};
+        const ext = meta.externalMetadata || meta;
+        const b = db.bookings.find(x => x.id === ext.bookingId || x.transactionId === t.id || (x.idc && x.idc === t.payableId));
+        if (b && confirmBooking(b, { source: 'reconcile', transactionId: t.id, amount: t.amount, trackingKey: meta.trackingKey, datePaid: t.datePaid })) fixed++;
+      }
+      token = r?.nextToken || null;
+    } while (token && ++pages < 10);
+    res.json({ ok: true, paid, fixed });
+  } catch (e) {
+    res.status(502).json({ error: e.message });
+  }
+});
+
+// Solo en modo MOCK (desarrollo local): simula el pago
+app.post('/api/dev/pay/:id', (req, res) => {
+  if (!pey.MOCK) return res.status(404).end();
+  const b = db.bookings.find(x => x.id === req.params.id);
+  if (!b) return res.status(404).end();
+  const t = pey.mockPay(b.idc || b.transactionId);
+  confirmBooking(b, { source: 'mock', transactionId: t?.id, amount: b.deposit });
+  res.json({ ok: true });
+});
+
+// ---------- respaldo: sondeo por si el webhook se retrasa ----------
+async function poll() {
+  const pend = db.bookings.filter(b => b.status === 'pending' && b.holdUntil > Date.now() - 60000);
+  for (const b of pend) {
+    try {
+      if (b.idc) {
+        const paid = pey.itemsOf(await pey.qrTransactions(b.idc)).find(t => t.status === 'PAID');
+        if (paid) confirmBooking(b, { source: 'poll', transactionId: paid.id, amount: paid.amount, trackingKey: paid.metadata?.trackingKey, datePaid: paid.datePaid });
+      } else if (b.transactionId) {
+        const t = await pey.getTransaction(b.transactionId);
+        if (t?.status === 'PAID') confirmBooking(b, { source: 'poll', transactionId: t.id, amount: t.amount, trackingKey: t.metadata?.trackingKey, datePaid: t.datePaid });
+      }
+    } catch { /* se reintenta en el siguiente ciclo */ }
+  }
+  // libera apartados vencidos
+  for (const b of db.bookings) {
+    if (b.status === 'pending' && b.holdUntil <= Date.now() - 60000) {
+      b.status = 'expired'; b.events.push({ at: Date.now(), type: 'expired' });
+      emit(b.id, 'expired', publicBooking(b)); emit('admin', 'update', b); save();
+    }
+  }
+}
+if (!pey.MOCK) setInterval(poll, Number(process.env.POLL_MS || 8000));
+else setInterval(poll, 15000);
+
+app.listen(PORT, () => {
+  console.log(`Aparta escuchando en ${PUBLIC_URL} ${pey.MOCK ? '(MODO MOCK: sin PEY_API_KEY)' : '(pey PRODUCCIÓN)'}`);
+  console.log(`Webhook: ${PUBLIC_URL}/webhooks/pey`);
+});
