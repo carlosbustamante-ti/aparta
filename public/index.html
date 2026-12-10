@@ -53,7 +53,7 @@
 </main>
 <script>
 const $ = (s) => document.querySelector(s);
-const fmt = (n) => n.toLocaleString('es-MX', { style: 'currency', currency: 'MXN', maximumFractionDigits: 0 });
+const fmt = (n) => n.toLocaleString('es-MX', { style: 'currency', currency: 'MXN', minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 });
 const state = { service: null, date: null, time: null, method: 'qr', cfg: null };
 
 function mxToday() {
@@ -67,7 +67,8 @@ async function init() {
   state.cfg = cfg;
   $('#bizName').textContent = cfg.business.name;
   $('#bizAddr').textContent = cfg.business.address;
-  $('#mockPill').hidden = !cfg.mock;
+  $('#mockPill').hidden = !cfg.mock && !cfg.demoDeposit;
+  if (cfg.demoDeposit) { $('#mockPill').textContent = `Demo: anticipo ${fmt(cfg.demoDeposit)} real`; $('#mockPill').className = 'pill ok'; }
   $('#services').innerHTML = cfg.services.map(s => `
     <button type="button" class="opt" data-id="${s.id}" aria-pressed="false">
       <span><strong>${s.name}</strong><small>${s.minutes} min</small></span>

@@ -44,7 +44,7 @@
 </main>
 <script>
 const $ = (s) => document.querySelector(s);
-const fmt = (n) => n.toLocaleString('es-MX', { style: 'currency', currency: 'MXN', maximumFractionDigits: 0 });
+const fmt = (n) => n.toLocaleString('es-MX', { style: 'currency', currency: 'MXN', minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 });
 let key = sessionStorageGet('aparta_key') || new URLSearchParams(location.search).get('key') || '';
 let flashId = null;
 function sessionStorageGet(k){ try { return sessionStorage.getItem(k); } catch { return null; } }
