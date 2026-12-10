@@ -12,6 +12,9 @@ const PORT = process.env.PORT || 3000;
 const PUBLIC_URL = (process.env.PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'demo1234';
 const TZ = 'America/Mexico_City';
+// Modo demo: cobra un anticipo simbólico (p. ej. 0.01) para que el jurado pruebe CoDi real sin gastar.
+const DEMO_DEPOSIT = process.env.DEMO_DEPOSIT ? Number(process.env.DEMO_DEPOSIT) : null;
+const depositOf = (s) => (DEMO_DEPOSIT && DEMO_DEPOSIT > 0 ? DEMO_DEPOSIT : s.deposit);
 
 // ---------- utilidades ----------
 const toMin = (hhmm) => { const [h, m] = hhmm.split(':').map(Number); return h * 60 + m; };
@@ -117,9 +120,9 @@ app.use(express.json({ limit: '100kb' }));
 app.use(express.static(path.resolve('public'), { extensions: ['html'] }));
 
 // ---------- API pública ----------
-app.get('/api/health', (_req, res) => res.json({ ok: true, mock: pey.MOCK }));
+app.get('/api/health', (_req, res) => res.json({ ok: true, mock: pey.MOCK, demoDeposit: DEMO_DEPOSIT }));
 
-app.get('/api/config', (_req, res) => res.json({ business: db.business, services: db.services, mock: pey.MOCK }));
+app.get('/api/config', (_req, res) => res.json({ business: db.business, services: db.services.map(s => ({ ...s, deposit: depositOf(s) })), mock: pey.MOCK, demoDeposit: DEMO_DEPOSIT }));
 
 app.get('/api/slots', (req, res) => {
   const { date, serviceId } = req.query;
@@ -164,15 +167,15 @@ app.post('/api/bookings', async (req, res) => {
 
     const b = {
       id, code, serviceId: s.id, date, time, name: String(name).trim().slice(0, 80), phone: cleanPhone,
-      method: method === 'push' ? 'push' : 'qr', deposit: s.deposit, status: 'pending',
+      method: method === 'push' ? 'push' : 'qr', deposit: depositOf(s), status: 'pending',
       createdAt: Date.now(), holdUntil: Date.now() + holdMs, numRef, events: [],
     };
 
     if (b.method === 'push') {
-      const r = await pey.createPush({ amount: s.deposit, phoneNumber: cleanPhone, concept, expiration: holdMs / 1000, numRef, metadata });
+      const r = await pey.createPush({ amount: b.deposit, phoneNumber: cleanPhone, concept, expiration: holdMs / 1000, numRef, metadata });
       b.transactionId = r.transactionId; b.codiId = r.codiId;
     } else {
-      const r = await pey.createQr({ amount: s.deposit, concept, expiration: holdMs / 1000, numRef, metadata });
+      const r = await pey.createQr({ amount: b.deposit, concept, expiration: holdMs / 1000, numRef, metadata });
       b.idc = r.id;
       b.qrImage = r.qrImage
         ? (r.qrImage.startsWith('data:') ? r.qrImage : `data:image/png;base64,${r.qrImage}`)
