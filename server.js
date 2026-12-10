@@ -18,6 +18,7 @@ const depositOf = (s) => (DEMO_DEPOSIT && DEMO_DEPOSIT > 0 ? DEMO_DEPOSIT : s.de
 
 // ---------- utilidades ----------
 const toMin = (hhmm) => { const [h, m] = hhmm.split(':').map(Number); return h * 60 + m; };
+const round2 = (n) => Math.round(Number(n) * 100) / 100;
 const toHHMM = (min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 function nowMx() {
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
@@ -25,6 +26,7 @@ function nowMx() {
   return { date: `${p.year}-${p.month}-${p.day}`, min: Number(p.hour) * 60 + Number(p.minute) };
 }
 const service = (id) => db.services.find(s => s.id === id);
+const activeServices = () => db.services.filter(s => !s.archived);
 const isActive = (b) => b.status === 'confirmed' || (b.status === 'pending' && b.holdUntil > Date.now());
 
 function publicBooking(b) {
@@ -122,12 +124,12 @@ app.use(express.static(path.resolve('public'), { extensions: ['html'] }));
 // ---------- API pública ----------
 app.get('/api/health', (_req, res) => res.json({ ok: true, mock: pey.MOCK, demoDeposit: DEMO_DEPOSIT }));
 
-app.get('/api/config', (_req, res) => res.json({ business: db.business, services: db.services.map(s => ({ ...s, deposit: depositOf(s) })), mock: pey.MOCK, demoDeposit: DEMO_DEPOSIT }));
+app.get('/api/config', (_req, res) => res.json({ business: db.business, services: activeServices().map(s => ({ ...s, deposit: depositOf(s) })), mock: pey.MOCK, demoDeposit: DEMO_DEPOSIT }));
 
 app.get('/api/slots', (req, res) => {
   const { date, serviceId } = req.query;
   const s = service(serviceId);
-  if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return res.status(400).json({ error: 'Parámetros inválidos' });
+  if (!s || s.archived || !/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return res.status(400).json({ error: 'Parámetros inválidos' });
   const dow = new Date(date + 'T12:00:00Z').getUTCDay();
   if (!db.business.days.includes(dow)) return res.json({ slots: [] });
   const now = nowMx();
@@ -148,8 +150,10 @@ app.post('/api/bookings', async (req, res) => {
   try {
     const { serviceId, date, time, name, phone, method } = req.body || {};
     const s = service(serviceId);
+    if (s?.archived) return res.status(400).json({ error: 'Ese servicio ya no está disponible.' });
     const cleanPhone = String(phone || '').replace(/\D/g, '').slice(-10);
     if (!s || !date || !/^\d{2}:\d{2}$/.test(time || '') || !String(name || '').trim()) return res.status(400).json({ error: 'Completa servicio, fecha, hora y nombre.' });
+    if (cleanPhone && cleanPhone.length !== 10) return res.status(400).json({ error: 'El celular debe tener 10 dígitos.' });
     if (method === 'push' && cleanPhone.length !== 10) return res.status(400).json({ error: 'Para cobro al celular necesitas un número de 10 dígitos.' });
 
     const t = toMin(time);
@@ -208,13 +212,13 @@ app.get('/api/bookings/:id/ics', (req, res) => {
   if (!b) return res.status(404).end();
   const s = service(b.serviceId);
   const start = b.date.replace(/-/g, '') + 'T' + b.time.replace(':', '') + '00';
-  const endMin = toMin(b.time) + s.minutes;
+  const endMin = toMin(b.time) + (s?.minutes || 30);
   const end = b.date.replace(/-/g, '') + 'T' + toHHMM(endMin).replace(':', '') + '00';
   const ics = [
     'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Aparta//ES', 'BEGIN:VEVENT',
     `UID:${b.id}@aparta`, `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}Z`,
     `DTSTART;TZID=${TZ}:${start}`, `DTEND;TZID=${TZ}:${end}`,
-    `SUMMARY:${s.name} - ${db.business.name}`, `LOCATION:${db.business.address}`,
+    `SUMMARY:${s?.name || 'Cita'} - ${db.business.name}`, `LOCATION:${db.business.address}`,
     `DESCRIPTION:Cita ${b.code}. Anticipo pagado con CoDi: $${b.deposit}.`, 'END:VEVENT', 'END:VCALENDAR',
   ].join('\r\n');
   res.set({ 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': `attachment; filename="cita-${b.code}.ics"` }).send(ics);
@@ -231,25 +235,72 @@ function adminAuth(req, res, next) {
 
 app.get('/api/admin/bookings', adminAuth, (_req, res) => {
   const list = [...db.bookings].sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time))
-    .map(b => ({ ...b, qrImage: undefined, expired: b.status === 'pending' && b.holdUntil <= Date.now() }));
+    .map(b => ({ ...b, qrImage: undefined, events: undefined, serviceName: service(b.serviceId)?.name || 'Servicio', expired: b.status === 'pending' && b.holdUntil <= Date.now() }));
   const confirmed = db.bookings.filter(b => b.status === 'confirmed');
+  const noShows = confirmed.filter(b => b.attendance === 'noshow');
   res.json({
     bookings: list,
     stats: {
       confirmed: confirmed.length,
       pending: db.bookings.filter(b => b.status === 'pending' && b.holdUntil > Date.now()).length,
-      collected: confirmed.reduce((s, b) => s + b.deposit, 0),
+      collected: round2(confirmed.reduce((s, b) => s + b.deposit, 0)),
+      noShows: noShows.length,
+      protected: round2(noShows.reduce((s, b) => s + b.deposit, 0)),
     },
     mock: pey.MOCK,
   });
 });
 app.get('/api/admin/events', adminAuth, (_req, res) => subscribe('admin', res));
 
-app.post('/api/admin/bookings/:id/attended', adminAuth, (req, res) => {
+// Asistencia: 'arrived' (llegó), 'noshow' (no llegó: el anticipo protegió al negocio) o null
+app.post('/api/admin/bookings/:id/attendance', adminAuth, (req, res) => {
   const b = db.bookings.find(x => x.id === req.params.id);
-  if (!b) return res.status(404).end();
-  b.attended = !b.attended; save(); emit('admin', 'update', b);
+  if (!b || b.status !== 'confirmed') return res.status(404).json({ error: 'Cita no encontrada' });
+  const v = req.body?.value;
+  if (![null, 'arrived', 'noshow'].includes(v)) return res.status(400).json({ error: 'Valor inválido' });
+  b.attendance = v; b.events.push({ at: Date.now(), type: 'attendance', value: v });
+  save(); emit('admin', 'update', b);
   res.json({ ok: true });
+});
+
+// Configuración del negocio
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const slugify = (t) => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'servicio';
+app.get('/api/admin/config', adminAuth, (_req, res) => res.json({ business: db.business, services: activeServices(), demoDeposit: DEMO_DEPOSIT }));
+app.put('/api/admin/config', adminAuth, (req, res) => {
+  const { business: bz = {}, services = [] } = req.body || {};
+  const errs = [];
+  const name = String(bz.name || '').trim().slice(0, 60);
+  const address = String(bz.address || '').trim().slice(0, 120);
+  const whatsapp = String(bz.whatsapp || '').replace(/\D/g, '');
+  const days = Array.isArray(bz.days) ? [...new Set(bz.days.map(Number).filter(d => d >= 0 && d <= 6))].sort() : [];
+  const holdMinutes = Math.round(Number(bz.holdMinutes));
+  if (!name) errs.push('Escribe el nombre del negocio.');
+  if (!HHMM.test(bz.open || '') || !HHMM.test(bz.close || '') || toMin(bz.open) >= toMin(bz.close)) errs.push('Revisa el horario: la apertura debe ser antes del cierre.');
+  if (!days.length) errs.push('Elige al menos un día de atención.');
+  if (!(holdMinutes >= 5 && holdMinutes <= 60)) errs.push('El apartado debe durar entre 5 y 60 minutos.');
+  if (whatsapp && (whatsapp.length < 10 || whatsapp.length > 13)) errs.push('El WhatsApp del negocio debe tener 10 dígitos (o con 52 al inicio).');
+  if (!Array.isArray(services) || !services.length) errs.push('Agrega al menos un servicio.');
+  const clean = [];
+  for (const [i, sv] of (services || []).entries()) {
+    const n = String(sv.name || '').trim().slice(0, 40);
+    const minutes = Math.round(Number(sv.minutes)), price = Number(sv.price), deposit = Number(sv.deposit);
+    const label = n || `Servicio ${i + 1}`;
+    if (!n) errs.push(`${label}: falta el nombre.`);
+    if (!(minutes >= 10 && minutes <= 480)) errs.push(`${label}: la duración debe ser de 10 a 480 minutos.`);
+    if (!(price > 0)) errs.push(`${label}: el precio debe ser mayor a 0.`);
+    if (!(deposit > 0) || deposit > price) errs.push(`${label}: el anticipo debe ser mayor a 0 y no más que el precio.`);
+    let id = sv.id && service(sv.id) ? sv.id : slugify(n);
+    while (clean.some(c => c.id === id) || (!sv.id && service(id))) id = id + '-' + crypto.randomBytes(2).toString('hex');
+    clean.push({ id, name: n, minutes, price: round2(price), deposit: round2(deposit) });
+  }
+  if (errs.length) return res.status(400).json({ error: errs[0], errors: errs });
+  Object.assign(db.business, { name, address, whatsapp: whatsapp.length === 10 ? '52' + whatsapp : whatsapp, open: bz.open, close: bz.close, days, holdMinutes });
+  // los servicios quitados se archivan (las citas existentes los siguen mostrando)
+  for (const old of db.services) if (!clean.some(c => c.id === old.id)) old.archived = true;
+  for (const c of clean) { const old = service(c.id); if (old) Object.assign(old, c, { archived: false }); else db.services.push(c); }
+  save();
+  res.json({ ok: true, business: db.business, services: activeServices() });
 });
 
 // Conciliación: compara las transacciones PAID de la API key con las citas

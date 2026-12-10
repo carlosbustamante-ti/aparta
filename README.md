@@ -28,6 +28,14 @@ Aparta convierte el anticipo en **un solo paso automático**:
    - el cliente recibe su código, un botón para avisar por WhatsApp y otro para agregar la cita a su calendario (.ics).
 6. Si el pago no llega a tiempo, el apartado vence y el horario se libera solo.
 
+### Para el negocio (panel `/negocio`)
+
+- **Agenda en vivo** con el estado de cada cita y su pago CoDi.
+- **Asistencia y no-shows:** marca *Llegó* o *No llegó*. El indicador "Protegido por no-shows" suma los anticipos que cubrieron citas perdidas, es decir, el dinero que antes se perdía.
+- **Recordatorios por WhatsApp:** si el cliente dejó su número, un botón abre WhatsApp con el recordatorio ya escrito.
+- **Mi negocio:** el negocio edita su nombre, dirección, WhatsApp, horario, días, minutos de apartado y sus servicios (duración, precio y anticipo) sin tocar código.
+- **Conciliación** contra las transacciones de pey.
+
 ## Cómo usa CoDi y el API de pey
 
 | Función | Endpoint / evento de pey |
@@ -53,7 +61,7 @@ Para que el jurado pruebe el flujo con **dinero real sin gastar**, la variable `
 
 - Node.js 20+ y Express
 - Interfaz en HTML, CSS y JS sin frameworks, con Server-Sent Events para el tiempo real
-- Almacenamiento en un archivo JSON (`data/db.json`)
+- Postgres (`DATABASE_URL`) para que los datos sobrevivan reinicios. Sin `DATABASE_URL`, usa un archivo JSON local
 - Desplegado en Render
 
 ## Correr localmente
@@ -74,6 +82,7 @@ Sin `PEY_API_KEY`, la app corre en **modo MOCK** con un botón "Simular pago". E
 | `PEY_WEBHOOK_SECRET` | Secreto `whsec_...` del webhook |
 | `PEY_BANK_ACCOUNT_ID` | Opcional: id de la cuenta CoDi a la que se deposita |
 | `DEMO_DEPOSIT` | Opcional: anticipo fijo para demos (p. ej. `0.01`) |
+| `DATABASE_URL` | Opcional: Postgres para persistencia (recomendado en producción) |
 | `ADMIN_PASSWORD` | Contraseña del panel `/negocio` (por defecto `demo1234`) |
 
 El webhook se configura en pey apuntando a `https://TU-DOMINIO/webhooks/pey`.
@@ -83,7 +92,7 @@ El webhook se configura en pey apuntando a `https://TU-DOMINIO/webhooks/pey`.
 ```
 server.js          API, webhook, sondeo de respaldo, conciliación, SSE
 lib/pey.js         Cliente del API de pey (más un mock para desarrollo)
-lib/store.js       Persistencia en JSON
+lib/store.js       Persistencia: Postgres o JSON local
 public/index.html  Reserva (cliente)
 public/cita.html   Pago CoDi y confirmación en tiempo real
 public/negocio.html Panel del negocio
@@ -91,7 +100,7 @@ public/negocio.html Panel del negocio
 
 ## Siguientes pasos
 
-- Recordatorios y confirmación automática por WhatsApp Business API
+- Envío automático de recordatorios con WhatsApp Business API
 - Alta de negocios con su propia cuenta CoDi (`POST /bank-account` + `bankAccountId`)
 - Política de reembolso y reprogramación configurable
 - Base de datos gestionada para multi-negocio

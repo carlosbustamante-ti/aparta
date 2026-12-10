@@ -122,7 +122,55 @@ tr.past td{color:var(--muted)}
 .empty{padding:28px 8px;text-align:center;color:var(--muted)}
 .toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,12px);background:var(--ink);color:#fff;padding:12px 18px;border-radius:var(--r-sm);font-weight:600;box-shadow:0 10px 30px -10px rgba(0,0,0,.4);opacity:0;transition:opacity .25s var(--ease-out),transform .25s var(--ease-out);pointer-events:none;max-width:calc(100% - 32px)}
 .toast.show{opacity:1;transform:translate(-50%,0)}
+
+/* Panel: pestañas */
+.tabs{display:inline-flex;gap:4px;padding:4px;background:#e3ebe6;border-radius:999px;margin:0 0 16px}
+.tabs [role=tab]{border:0;background:transparent;font:inherit;font-weight:600;font-size:15px;color:var(--muted);padding:8px 18px;border-radius:999px;cursor:pointer;transition:background .2s var(--ease-out),color .2s var(--ease-out)}
+.tabs [role=tab][aria-selected=true]{background:#fff;color:var(--brand);box-shadow:0 1px 3px rgba(15,40,30,.12)}
+.kpis.k4{grid-template-columns:repeat(4,1fr)}
+.kpi.amber{border-color:#f3d99c;background:var(--amber-tint)} .kpi.amber strong{color:var(--amber-ink)}
+.kpi-note{display:block;font-size:13px;color:var(--muted);margin-top:2px}
+.toolbar .actions{display:flex;gap:8px;flex-wrap:wrap}
+.row-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;align-items:center}
+.seg2{display:inline-flex}
+.seg2 .btn{border-radius:0;min-height:36px;padding:6px 12px;font-size:14px}
+.seg2 .btn:first-child{border-radius:10px 0 0 10px}
+.seg2 .btn:last-child{border-radius:0 10px 10px 0;margin-left:-1.5px}
+.btn.ghost[aria-pressed=true]{background:var(--brand);border-color:var(--brand);color:#fff;position:relative}
+.seg2 .btn[data-v=noshow][aria-pressed=true]{background:var(--amber);border-color:var(--amber);color:var(--ink)}
+/* Panel: Mi negocio */
+.fgrid{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
+.fgrid .full{grid-column:1/-1}
+.label{display:block;font-weight:600;font-size:14px;margin:14px 0 6px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{min-width:52px;padding:9px 12px;border:1.5px solid var(--line);border-radius:999px;background:#fff;font:inherit;font-weight:600;font-size:14px;color:var(--ink);cursor:pointer}
+.chip[aria-pressed=true]{background:var(--brand);border-color:var(--brand);color:#fff}
+.svc-head,.svc-row{display:grid;grid-template-columns:minmax(0,2.2fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) auto;gap:10px;align-items:center}
+.svc-head{font-size:13px;font-weight:600;color:var(--muted);padding:0 2px 6px}
+.svc-row{padding:8px 0;border-top:1px solid var(--line)}
+.svc-row label{margin:0}
+.svc-row .m-lbl{display:none}
+.money{position:relative;display:block}
+.money::before{content:"$";position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none}
+.money input{padding-left:24px}
+input[type=time],input[type=number]{font-variant-numeric:tabular-nums}
+.savebar{position:sticky;bottom:0;display:flex;align-items:center;justify-content:flex-end;gap:16px;padding:14px 0;background:linear-gradient(transparent,var(--bg) 30%)}
+.savebar .err-msg{margin:0;flex:1}
+@media (max-width:820px){.kpis.k4{grid-template-columns:1fr 1fr}}
+@media (max-width:640px){
+  .fgrid{grid-template-columns:1fr}
+  .svc-head{display:none}
+  .svc-row{grid-template-columns:1fr 1fr;gap:8px 10px;padding:14px 0}
+  .svc-row label:first-child{grid-column:1/-1}
+  .svc-row .m-lbl{display:block;font-size:13px;font-weight:600;color:var(--muted);margin-bottom:4px}
+  .svc-row .del{grid-column:2;justify-self:end}
+  .savebar{flex-direction:column;align-items:stretch}.savebar .btn{width:100%!important}
+  .tabs{display:flex}.tabs [role=tab]{flex:1}
+  .agenda td:nth-child(8){grid-area:4/1/5/4;text-align:left}
+  .row-actions{justify-content:flex-start;margin-top:8px}
+}
 .hidden{display:none!important}
+[hidden]{display:none!important}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 @media (max-width:640px){
   .agenda thead{display:none}
@@ -136,7 +184,6 @@ tr.past td{color:var(--muted)}
   .agenda td:nth-child(4){grid-area:3/1/4/3;font-size:14px;color:var(--muted)}
   .agenda td:nth-child(5){grid-area:1/3;text-align:right}
   .agenda td:nth-child(6){grid-area:2/3;text-align:right}
-  .agenda td:nth-child(8){grid-area:3/3;text-align:right}
   .agenda td:nth-child(8):empty{display:none}
   .agenda td.empty{grid-column:1/-1}
   .agenda td.hide-sm{display:none}

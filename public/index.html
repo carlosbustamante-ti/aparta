@@ -49,8 +49,8 @@
         <button type="button" class="opt" data-method="qr" aria-pressed="true"><span><strong>Código QR</strong><small>Escanéalo con tu app del banco</small></span></button>
         <button type="button" class="opt" data-method="push" aria-pressed="false"><span><strong>A mi celular</strong><small>Te llega el cobro al banco</small></span></button>
       </div>
-      <div id="phoneWrap" class="hidden">
-        <label for="phone">Celular (10 dígitos, registrado en CoDi)</label>
+      <div id="phoneWrap">
+        <label for="phone" id="phoneLbl">Tu WhatsApp <span class="muted" style="font-weight:500">(opcional, para recordarte tu cita)</span></label>
         <input id="phone" inputmode="numeric" autocomplete="tel-national" maxlength="10" placeholder="5512345678">
       </div>
       <div class="summary" id="summary"><span class="muted">Elige servicio y horario para ver tu resumen.</span></div>
@@ -76,7 +76,11 @@ async function init() {
   state.cfg = cfg;
   $('#bizName').textContent = cfg.business.name;
   $('#bizAddr').textContent = cfg.business.address;
-  $('#bizHours').textContent = `Lun a sáb · ${cfg.business.open} a ${cfg.business.close}`;
+  const N = ['Dom','Lun','Mar','Mié','Jue','Vie','Sáb'], ord = [1,2,3,4,5,6,0];
+  const on = ord.filter(d => cfg.business.days.includes(d));
+  const contiguous = on.length > 2 && on.every((d, i) => i === 0 || ord.indexOf(d) === ord.indexOf(on[i-1]) + 1);
+  const daysTxt = on.length === 7 ? 'Todos los días' : contiguous ? `${N[on[0]]} a ${N[on[on.length-1]].toLowerCase()}` : on.map(d => N[d]).join(', ');
+  $('#bizHours').textContent = `${daysTxt} · ${cfg.business.open} a ${cfg.business.close}`;
   $('#mockPill').hidden = !cfg.mock && !cfg.demoDeposit;
   if (cfg.demoDeposit) { $('#mockPill').textContent = `Demo · anticipo real de ${fmt(cfg.demoDeposit)}`; $('#mockPill').className = 'pill demo'; }
   $('#services').innerHTML = cfg.services.map(s => `
@@ -106,7 +110,9 @@ async function init() {
   document.querySelectorAll('[data-method]').forEach(b => b.onclick = () => {
     state.method = b.dataset.method;
     document.querySelectorAll('[data-method]').forEach(x => x.setAttribute('aria-pressed', x === b));
-    $('#phoneWrap').classList.toggle('hidden', state.method !== 'push');
+    $('#phoneLbl').innerHTML = state.method === 'push'
+      ? 'Celular registrado en CoDi <span class="muted" style="font-weight:500">(10 dígitos, te llega el cobro)</span>'
+      : 'Tu WhatsApp <span class="muted" style="font-weight:500">(opcional, para recordarte tu cita)</span>';
   });
   $('#slotsMsg').textContent = 'Elige un servicio para ver los horarios.';
 }
@@ -140,7 +146,7 @@ $('#form').onsubmit = async (e) => {
   const name = $('#name').value.trim(); const phone = $('#phone').value.replace(/\D/g,'');
   if (!name) { $('#err').textContent = 'Escribe tu nombre para apartar.'; $('#name').setAttribute('aria-invalid','true'); $('#name').focus(); return; }
   $('#name').removeAttribute('aria-invalid');
-  if (state.method === 'push' && phone.length !== 10) { $('#err').textContent = 'Escribe tu celular a 10 dígitos, sin +52.'; $('#phone').setAttribute('aria-invalid','true'); $('#phone').focus(); return; }
+  if ((state.method === 'push' || phone) && phone.length !== 10) { $('#err').textContent = 'Escribe tu celular a 10 dígitos, sin +52.'; $('#phone').setAttribute('aria-invalid','true'); $('#phone').focus(); return; }
   $('#submit').disabled = true; $('#submit').textContent = 'Generando cobro CoDi…';
   try {
     const r = await fetch('/api/bookings', { method:'POST', headers:{'Content-Type':'application/json'},
