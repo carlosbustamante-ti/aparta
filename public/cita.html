@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tu cita · Aparta</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<main class="wrap">
+  <header class="top">
+    <a class="logo" href="/">apar<span>ta</span></a>
+    <span class="pill" id="pill">…</span>
+  </header>
+
+  <!-- Pendiente de pago -->
+  <section class="card hidden" id="pending">
+    <h1>Paga tu anticipo</h1>
+    <p class="sub" id="pendSub"></p>
+    <div id="qrBox" class="hidden center">
+      <img class="qr" id="qr" alt="Código QR de cobro CoDi">
+      <ol class="how">
+        <li>Abre la app de tu banco y entra a <strong>CoDi</strong> (o "Pagar con QR").</li>
+        <li>Escanea el código. Si estás en el celular, haz captura y elige "Importar QR".</li>
+        <li>Autoriza el pago. Aquí se confirma solo.</li>
+      </ol>
+    </div>
+    <div id="pushBox" class="hidden">
+      <p>Te enviamos un <strong>cobro CoDi a tu celular</strong> <span id="pushPhone"></span>. Abre la notificación de tu banco y autorízalo.</p>
+    </div>
+    <div class="summary"><span id="sumSvc"></span><span class="price"><strong id="sumAmt"></strong><small class="muted">anticipo</small></span></div>
+    <div class="status" aria-live="polite"><span class="dot"></span><span>Esperando tu pago… <span class="timer" id="timer"></span></span></div>
+    <div class="mock hidden" id="mockBox">Modo de prueba local: no hay API key de pey configurada.
+      <button class="btn ghost" id="mockPay" style="margin-top:8px">Simular pago recibido</button></div>
+  </section>
+
+  <!-- Confirmada -->
+  <section class="card done hidden" id="confirmed">
+    <div class="check"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
+    <h1>¡Tu cita está confirmada!</h1>
+    <p class="sub" id="confSub"></p>
+    <p style="margin:16px 0 4px" class="muted">Tu código</p>
+    <div class="code" id="code"></div>
+    <div class="summary" style="text-align:left"><span id="confSvc"></span><span class="price"><strong id="confAmt"></strong><small class="muted">anticipo pagado</small></span></div>
+    <div class="grid2">
+      <a class="btn wa" id="wa" target="_blank" rel="noopener">Avisar por WhatsApp</a>
+      <a class="btn ghost" id="ics">Agregar al calendario</a>
+    </div>
+    <p class="muted" style="font-size:14px;margin-top:14px" id="rest"></p>
+  </section>
+
+  <!-- Expirada -->
+  <section class="card hidden" id="expired">
+    <h1>Tu apartado venció</h1>
+    <p class="sub">No recibimos el anticipo a tiempo y liberamos el horario. Si ya pagaste, escríbenos con tu código.</p>
+    <a class="btn" href="/" style="margin-top:16px">Elegir otro horario</a>
+  </section>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const fmt = (n) => n.toLocaleString('es-MX', { style: 'currency', currency: 'MXN' });
+const id = new URLSearchParams(location.search).get('id');
+let b, tick;
+const fdate = (d, t) => new Date(d + 'T12:00:00Z').toLocaleDateString('es-MX',{weekday:'long',day:'numeric',month:'long',timeZone:'UTC'}) + ', ' + t;
+
+function show(which) { ['pending','confirmed','expired'].forEach(x => $('#'+x).classList.toggle('hidden', x !== which)); }
+
+function render() {
+  const when = fdate(b.date, b.time);
+  if (b.status === 'confirmed') {
+    clearInterval(tick); show('confirmed');
+    $('#pill').textContent = 'Confirmada'; $('#pill').className = 'pill ok';
+    $('#confSub').textContent = `${b.business.name} te espera el ${when}.`;
+    $('#code').textContent = b.code;
+    $('#confSvc').innerHTML = `<strong>${b.service.name}</strong><br><span class="muted">${b.name}</span>`;
+    $('#confAmt').textContent = fmt(b.deposit);
+    $('#rest').textContent = `Resta pagar ${fmt(b.service.price - b.deposit)} en el local. Dirección: ${b.business.address}`;
+    const msg = `Hola ${b.business.name}, soy ${b.name}. Confirmé mi cita de ${b.service.name} el ${when} con anticipo CoDi de ${fmt(b.deposit)}. Código: ${b.code}`;
+    $('#wa').href = `https://wa.me/${b.business.whatsapp}?text=${encodeURIComponent(msg)}`;
+    $('#ics').href = `/api/bookings/${b.id}/ics`;
+    document.title = '✅ Cita confirmada · Aparta';
+    return;
+  }
+  if (b.status === 'expired' || (b.status === 'pending' && b.holdUntil < Date.now() - 60000)) {
+    show('expired'); $('#pill').textContent = 'Vencida'; $('#pill').className = 'pill err'; return;
+  }
+  show('pending'); $('#pill').textContent = 'Pendiente de pago'; $('#pill').className = 'pill warn';
+  $('#pendSub').textContent = `Apartamos tu lugar con ${b.business.name} el ${when}.`;
+  $('#sumSvc').innerHTML = `<strong>${b.service.name}</strong><br><span class="muted">${b.name}</span>`;
+  $('#sumAmt').textContent = fmt(b.deposit);
+  if (b.method === 'qr') { $('#qrBox').classList.remove('hidden'); $('#qr').src = b.qrImage; }
+  else { $('#pushBox').classList.remove('hidden'); }
+  clearInterval(tick);
+  tick = setInterval(() => {
+    const s = Math.max(0, Math.round((b.holdUntil - Date.now()) / 1000));
+    $('#timer').textContent = `· ${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;
+  }, 1000);
+}
+
+async function load() {
+  const r = await fetch(`/api/bookings/${id}`);
+  if (!r.ok) { document.querySelector('main').innerHTML += '<p class="card">No encontramos esta cita.</p>'; return; }
+  b = await r.json(); render();
+  const cfg = await fetch('/api/config').then(r => r.json());
+  if (cfg.mock && b.status === 'pending') $('#mockBox').classList.remove('hidden');
+  if (b.status === 'pending') {
+    const es = new EventSource(`/api/bookings/${id}/events`);
+    es.addEventListener('confirmed', (e) => { b = JSON.parse(e.data); render(); es.close(); if (navigator.vibrate) navigator.vibrate(120); });
+    es.addEventListener('expired', (e) => { b = JSON.parse(e.data); render(); es.close(); });
+    // respaldo por si el SSE se corta
+    const iv = setInterval(async () => {
+      if (b.status !== 'pending') return clearInterval(iv);
+      const n = await fetch(`/api/bookings/${id}`).then(r => r.json()).catch(() => null);
+      if (n && n.status !== b.status) { b = n; render(); }
+    }, 5000);
+  }
+}
+$('#mockPay').onclick = () => fetch(`/api/dev/pay/${id}`, { method: 'POST' });
+load();
+</script>
+</body>
+</html>
