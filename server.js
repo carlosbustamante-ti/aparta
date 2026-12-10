@@ -6,11 +6,13 @@ import QRCode from 'qrcode';
 import { Webhook } from 'standardwebhooks';
 import db, { save } from './lib/store.js';
 import * as pey from './lib/pey.js';
+import { requireAdmin, startSession, endSession, checkPassword, setPassword, rateLimit, clearLimit, PASSWORD_LOCKED } from './lib/auth.js';
 
 const app = express();
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
 const PORT = process.env.PORT || 3000;
 const PUBLIC_URL = (process.env.PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'demo1234';
 const TZ = 'America/Mexico_City';
 // Modo demo: cobra un anticipo simbólico (p. ej. 0.01) para que el jurado pruebe CoDi real sin gastar.
 const DEMO_DEPOSIT = process.env.DEMO_DEPOSIT ? Number(process.env.DEMO_DEPOSIT) : null;
@@ -62,6 +64,22 @@ function confirmBooking(b, { source, transactionId, amount, trackingKey, datePai
     b.events.push({ at: Date.now(), type: 'underpaid', amount, source });
     save();
     return false;
+  }
+  // Pago que llega después de cancelar o vencer: si el horario sigue libre se confirma;
+  // si alguien más ya lo ocupó, queda marcado para reembolso en el panel.
+  if (b.status === 'cancelled' || b.status === 'expired' || b.status === 'refund_needed') {
+    const t = toMin(b.time), mins = service(b.serviceId)?.minutes || 30;
+    const clash = db.bookings.some(o => o !== b && o.date === b.date && isActive(o) &&
+      t < toMin(o.time) + (service(o.serviceId)?.minutes || 30) && t + mins > toMin(o.time));
+    if (clash) {
+      if (b.status !== 'refund_needed') {
+        Object.assign(b, { status: 'refund_needed', paidAt: Date.now(), transactionId: transactionId || b.transactionId });
+        b.events.push({ at: Date.now(), type: 'late_payment_no_slot', source, amount });
+        save(); emit(b.id, 'refund', publicBooking(b)); emit('admin', 'update', b);
+      }
+      return false;
+    }
+    b.events.push({ at: Date.now(), type: 'late_payment', source });
   }
   b.status = 'confirmed';
   b.paidAt = datePaid ? Number(datePaid) * 1000 : Date.now();
@@ -224,16 +242,50 @@ app.get('/api/bookings/:id/ics', (req, res) => {
   res.set({ 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': `attachment; filename="cita-${b.code}.ics"` }).send(ics);
 });
 
-// ---------- panel del negocio ----------
-function adminAuth(req, res, next) {
-  const [, b64] = (req.get('authorization') || '').split(' ');
-  const [, pass] = Buffer.from(b64 || '', 'base64').toString().split(':');
-  const q = req.query.key;
-  if (pass === ADMIN_PASSWORD || q === ADMIN_PASSWORD) return next();
-  res.set('WWW-Authenticate', 'Basic realm="Aparta"').status(401).json({ error: 'No autorizado' });
-}
+// El cliente se arrepiente mientras paga: libera el horario
+app.post('/api/bookings/:id/cancel', (req, res) => {
+  const b = db.bookings.find(x => x.id === req.params.id);
+  if (!b) return res.status(404).json({ error: 'No encontramos esta cita.' });
+  if (b.status !== 'pending') return res.status(409).json({ error: b.status === 'confirmed' ? 'Esta cita ya está pagada y confirmada. Para cambiarla, escríbele al negocio.' : 'Esta cita ya no está activa.' });
+  b.status = 'cancelled'; b.events.push({ at: Date.now(), type: 'cancelled_by_client' });
+  save(); emit(b.id, 'cancelled', publicBooking(b)); emit('admin', 'update', b);
+  res.json({ ok: true });
+});
 
-app.get('/api/admin/bookings', adminAuth, (_req, res) => {
+// "Mi cita": buscar por código
+app.get('/api/lookup', (req, res) => {
+  const wait = rateLimit('lookup:' + req.ip, 20, 15 * 60 * 1000);
+  if (wait) return res.status(429).json({ error: `Demasiadas búsquedas. Espera ${wait} min.` });
+  const code = String(req.query.code || '').toUpperCase().replace(/[^A-F0-9]/g, '').slice(-6);
+  const b = code.length === 6 && db.bookings.find(x => x.code === 'AP-' + code);
+  if (!b) return res.status(404).json({ error: 'No encontramos una cita con ese código. Revisa que esté bien escrito.' });
+  res.json({ id: b.id });
+});
+
+// ---------- panel del negocio ----------
+// Sesión del panel
+app.post('/api/admin/login', (req, res) => {
+  const ip = req.ip;
+  const wait = rateLimit('login:' + ip, 5, 15 * 60 * 1000);
+  if (wait) return res.status(429).json({ error: `Demasiados intentos. Espera ${wait} min y vuelve a intentar.` });
+  if (!checkPassword(req.body?.password)) return res.status(401).json({ error: 'Contraseña incorrecta.' });
+  clearLimit('login:' + ip);
+  startSession(req, res);
+  res.json({ ok: true });
+});
+app.post('/api/admin/logout', (req, res) => { endSession(req, res); res.json({ ok: true }); });
+app.get('/api/admin/session', requireAdmin, (_req, res) => res.json({ ok: true, passwordLocked: PASSWORD_LOCKED }));
+app.put('/api/admin/password', requireAdmin, (req, res) => {
+  if (PASSWORD_LOCKED) return res.status(403).json({ error: 'En la demo pública la contraseña no se puede cambiar.' });
+  const { current, next } = req.body || {};
+  if (!checkPassword(current)) return res.status(400).json({ error: 'La contraseña actual no es correcta.' });
+  if (String(next || '').length < 8) return res.status(400).json({ error: 'La nueva contraseña debe tener al menos 8 caracteres.' });
+  setPassword(String(next));
+  startSession(req, res); // la sesión actual sigue; las demás se cierran
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/bookings', requireAdmin, (_req, res) => {
   const list = [...db.bookings].sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time))
     .map(b => ({ ...b, qrImage: undefined, events: undefined, serviceName: service(b.serviceId)?.name || 'Servicio', expired: b.status === 'pending' && b.holdUntil <= Date.now() }));
   const confirmed = db.bookings.filter(b => b.status === 'confirmed');
@@ -250,10 +302,10 @@ app.get('/api/admin/bookings', adminAuth, (_req, res) => {
     mock: pey.MOCK,
   });
 });
-app.get('/api/admin/events', adminAuth, (_req, res) => subscribe('admin', res));
+app.get('/api/admin/events', requireAdmin, (_req, res) => subscribe('admin', res));
 
 // Asistencia: 'arrived' (llegó), 'noshow' (no llegó: el anticipo protegió al negocio) o null
-app.post('/api/admin/bookings/:id/attendance', adminAuth, (req, res) => {
+app.post('/api/admin/bookings/:id/attendance', requireAdmin, (req, res) => {
   const b = db.bookings.find(x => x.id === req.params.id);
   if (!b || b.status !== 'confirmed') return res.status(404).json({ error: 'Cita no encontrada' });
   const v = req.body?.value;
@@ -266,8 +318,8 @@ app.post('/api/admin/bookings/:id/attendance', adminAuth, (req, res) => {
 // Configuración del negocio
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const slugify = (t) => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'servicio';
-app.get('/api/admin/config', adminAuth, (_req, res) => res.json({ business: db.business, services: activeServices(), demoDeposit: DEMO_DEPOSIT }));
-app.put('/api/admin/config', adminAuth, (req, res) => {
+app.get('/api/admin/config', requireAdmin, (_req, res) => res.json({ business: db.business, services: activeServices(), demoDeposit: DEMO_DEPOSIT }));
+app.put('/api/admin/config', requireAdmin, (req, res) => {
   const { business: bz = {}, services = [] } = req.body || {};
   const errs = [];
   const name = String(bz.name || '').trim().slice(0, 60);
@@ -304,7 +356,7 @@ app.put('/api/admin/config', adminAuth, (req, res) => {
 });
 
 // Conciliación: compara las transacciones PAID de la API key con las citas
-app.post('/api/admin/reconcile', adminAuth, async (_req, res) => {
+app.post('/api/admin/reconcile', requireAdmin, async (_req, res) => {
   try {
     let token = null, pages = 0, fixed = 0, paid = 0;
     do {
@@ -337,7 +389,7 @@ app.post('/api/dev/pay/:id', (req, res) => {
 
 // ---------- respaldo: sondeo por si el webhook se retrasa ----------
 async function poll() {
-  const pend = db.bookings.filter(b => b.status === 'pending' && b.holdUntil > Date.now() - 60000);
+  const pend = db.bookings.filter(b => (b.status === 'pending' || b.status === 'cancelled') && b.holdUntil > Date.now() - 60000);
   for (const b of pend) {
     try {
       if (b.idc) {
@@ -359,6 +411,10 @@ async function poll() {
 }
 if (!pey.MOCK) setInterval(poll, Number(process.env.POLL_MS || 8000));
 else setInterval(poll, 15000);
+
+// 404: API en JSON, páginas con la marca
+app.use('/api', (_req, res) => res.status(404).json({ error: 'No encontrado' }));
+app.use((_req, res) => res.status(404).sendFile(path.resolve('public/404.html')));
 
 app.listen(PORT, () => {
   console.log(`Aparta escuchando en ${PUBLIC_URL} ${pey.MOCK ? '(MODO MOCK: sin PEY_API_KEY)' : '(pey PRODUCCIÓN)'}`);

@@ -5,6 +5,7 @@
 <title>Tu cita · Aparta</title>
 <link rel="preload" href="/fonts/dmsans-var.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/styles.css">
+<script src="/app.js"></script>
 <link rel="icon" href="/favicon.ico" sizes="48x48">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -38,6 +39,14 @@
       <p style="margin:14px 0 0">Te enviamos un <strong>cobro CoDi a tu celular</strong>. Abre la notificación de tu banco y autorízalo; esta página se confirma sola.</p>
     </div>
     <div class="summary"><span id="sumSvc"></span><span class="price"><strong id="sumAmt"></strong><small class="muted">anticipo</small></span></div>
+    <div class="change">
+      <button type="button" class="linkbtn" id="cancelBtn">¿Te equivocaste de horario? Cambiarlo</button>
+      <div id="cancelConfirm" class="hidden" role="alert">
+        <p style="margin:0 0 10px">Si cambias de horario, liberamos este lugar para alguien más. <strong>No pagues este QR después:</strong> si el horario ya se ocupó, tendrías que pedirle el reembolso al negocio.</p>
+        <div class="grid2" style="margin:0"><button type="button" class="btn ghost" id="cancelNo">Seguir con este horario</button>
+          <button type="button" class="btn" id="cancelYes">Sí, elegir otro horario</button></div>
+      </div>
+    </div>
     <div class="mock hidden" id="mockBox">Modo de prueba local: no hay API key de pey configurada.
       <button class="btn ghost" id="mockPay" style="margin-top:8px">Simular pago recibido</button></div>
   </section>
@@ -55,6 +64,31 @@
       <a class="btn ghost" id="ics" download>Agregar al calendario</a>
     </div>
     <p class="muted" style="font-size:15px;margin:16px 0 0" id="rest"></p>
+    <div class="keep">
+      <p style="margin:0"><strong>Guarda tu cita.</strong> Puedes volver a esta página con este enlace o con tu código en <a href="/mi-cita">Mi cita</a>.</p>
+      <button type="button" class="btn ghost sm" id="copyMine">Copiar enlace</button>
+    </div>
+  </section>
+
+  <!-- Cancelada por el cliente -->
+  <section class="card hidden" id="cancelled">
+    <h1>Liberaste tu lugar</h1>
+    <p class="sub">Cancelamos este apartado y no se te cobró nada. No pagues el código QR anterior.</p>
+    <a class="btn" href="/" style="margin-top:16px">Elegir otro horario</a>
+  </section>
+
+  <!-- Pagó tarde y el lugar ya se ocupó -->
+  <section class="card hidden" id="refund">
+    <h1>Recibimos tu pago, pero el horario ya se ocupó</h1>
+    <p class="sub">Tu anticipo llegó después de que liberamos el lugar y otra persona lo apartó. El negocio ya lo ve en su panel para devolvértelo. Escríbele con tu código <strong id="refCode"></strong>.</p>
+    <a class="btn wa" id="refWa" target="_blank" rel="noopener" style="margin-top:16px">Escribir al negocio por WhatsApp</a>
+  </section>
+
+  <!-- No encontrada -->
+  <section class="card hidden" id="notfound">
+    <h1>No encontramos esta cita</h1>
+    <p class="sub">Puede que el enlace esté incompleto. Búscala con tu código de cita.</p>
+    <div class="grid2"><a class="btn" href="/mi-cita">Buscar mi cita</a><a class="btn ghost" href="/">Apartar una cita</a></div>
   </section>
 
   <!-- Expirada -->
@@ -63,6 +97,7 @@
     <p class="sub">No recibimos el anticipo a tiempo y liberamos el horario. Si ya pagaste, escríbenos con tu código.</p>
     <a class="btn" href="/" style="margin-top:16px">Elegir otro horario</a>
   </section>
+  <footer class="foot"><a href="/mi-cita">Mi cita</a><a href="/ayuda">Ayuda</a><a href="/privacidad">Aviso de privacidad</a></footer>
 </main>
 <script>
 const $ = (s) => document.querySelector(s);
@@ -71,7 +106,7 @@ const id = new URLSearchParams(location.search).get('id');
 let b, tick;
 const fdate = (d, t) => new Date(d + 'T12:00:00Z').toLocaleDateString('es-MX',{weekday:'long',day:'numeric',month:'long',timeZone:'UTC'}) + ', ' + t;
 
-function show(which) { ['pending','confirmed','expired'].forEach(x => $('#'+x).classList.toggle('hidden', x !== which)); }
+function show(which) { ['pending','confirmed','expired','cancelled','refund','notfound'].forEach(x => $('#'+x).classList.toggle('hidden', x !== which)); }
 
 function render() {
   const when = fdate(b.date, b.time);
@@ -89,7 +124,15 @@ function render() {
     document.title = '✅ Cita confirmada · Aparta';
     return;
   }
+  if (b.status === 'cancelled') { clearInterval(tick); show('cancelled'); $('#pill').textContent = 'Cancelada'; $('#pill').className = 'pill'; return; }
+  if (b.status === 'refund_needed') {
+    clearInterval(tick); show('refund'); $('#pill').textContent = 'Por reembolsar'; $('#pill').className = 'pill err';
+    $('#refCode').textContent = b.code;
+    $('#refWa').href = `https://wa.me/${b.business.whatsapp}?text=${encodeURIComponent(`Hola ${b.business.name}, soy ${b.name}. Pagué mi anticipo pero el horario ya se había ocupado. Mi código es ${b.code}. ¿Me lo pueden devolver o darme otro horario?`)}`;
+    return;
+  }
   if (b.status === 'expired' || (b.status === 'pending' && b.holdUntil < Date.now() - 60000)) {
+    clearInterval(tick);
     show('expired'); $('#pill').textContent = 'Vencida'; $('#pill').className = 'pill err'; return;
   }
   show('pending'); $('#pill').textContent = 'Pendiente de pago'; $('#pill').className = 'pill warn';
@@ -112,15 +155,16 @@ function render() {
 }
 
 async function load() {
-  const r = await fetch(`/api/bookings/${id}`);
-  if (!r.ok) { document.querySelector('main').innerHTML += '<p class="card">No encontramos esta cita.</p>'; return; }
+  let r;
+  try { r = id ? await apFetch(`/api/bookings/${encodeURIComponent(id)}`) : null; } catch { return; }
+  if (!r || !r.ok) { show('notfound'); $('#pill').classList.add('hidden'); return; }
   b = await r.json(); render();
-  const cfg = await fetch('/api/config').then(r => r.json());
+  const cfg = await apFetch('/api/config').then(r => r.json()).catch(() => ({}));
   if (cfg.mock && b.status === 'pending') $('#mockBox').classList.remove('hidden');
   if (b.status === 'pending') {
     const es = new EventSource(`/api/bookings/${id}/events`);
     es.addEventListener('confirmed', (e) => { b = JSON.parse(e.data); render(); es.close(); if (navigator.vibrate) navigator.vibrate(120); });
-    es.addEventListener('expired', (e) => { b = JSON.parse(e.data); render(); es.close(); });
+    for (const ev of ['expired', 'cancelled', 'refund']) es.addEventListener(ev, (e) => { b = JSON.parse(e.data); render(); es.close(); });
     // respaldo por si el SSE se corta
     const iv = setInterval(async () => {
       if (b.status !== 'pending') return clearInterval(iv);
@@ -130,6 +174,22 @@ async function load() {
   }
 }
 $('#mockPay').onclick = () => fetch(`/api/dev/pay/${id}`, { method: 'POST' });
+$('#cancelBtn').onclick = () => { $('#cancelBtn').classList.add('hidden'); $('#cancelConfirm').classList.remove('hidden'); $('#cancelNo').focus(); };
+$('#cancelNo').onclick = () => { $('#cancelConfirm').classList.add('hidden'); $('#cancelBtn').classList.remove('hidden'); };
+$('#cancelYes').onclick = async () => {
+  $('#cancelYes').disabled = true; $('#cancelYes').textContent = 'Liberando…';
+  try {
+    const r = await apFetch(`/api/bookings/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) { location.href = '/?cambio=1'; return; }
+    const n = await apFetch(`/api/bookings/${encodeURIComponent(id)}`).then(x => x.json()).catch(() => null);
+    if (n) { b = n; render(); }
+    apNet.show(d.error || 'No pudimos cambiar el horario.');
+  } catch {} finally { $('#cancelYes').disabled = false; $('#cancelYes').textContent = 'Sí, elegir otro horario'; }
+};
+$('#copyMine').onclick = async () => {
+  try { await navigator.clipboard.writeText(location.href); $('#copyMine').textContent = 'Enlace copiado'; } catch { $('#copyMine').textContent = 'Cópialo de la barra de direcciones'; }
+};
 load();
 </script>
 </body>

@@ -5,6 +5,7 @@
 <title>Panel del negocio · Aparta</title>
 <link rel="preload" href="/fonts/dmsans-var.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/styles.css">
+<script src="/app.js"></script>
 <link rel="icon" href="/favicon.ico" sizes="48x48">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -15,13 +16,18 @@
 <main class="wrap wide">
   <header class="top">
     <a class="logo" href="/negocio"><img src="/brand/aparta-horizontal-color.svg" alt="Aparta" width="84" height="30"><span>Panel del negocio</span></a>
-    <span class="pill" id="live">Conectando…</span>
+    <div class="hdr-right"><span class="pill hidden" id="live">Conectando…</span>
+      <button class="btn ghost sm hidden" id="logout">Cerrar sesión</button></div>
   </header>
 
-  <section class="card" id="login">
-    <h2>Entrar al panel</h2>
-    <form id="loginForm"><label for="pw">Contraseña del negocio</label><input id="pw" type="password" autocomplete="current-password">
-      <button class="btn" style="margin-top:12px">Entrar</button><p class="err-msg" id="loginErr" role="alert"></p></form>
+  <section class="card login hidden" id="login">
+    <h1>Entra a tu panel</h1>
+    <p class="sub">Aquí ves tu agenda, los anticipos que recibes por CoDi y la configuración de tu negocio.</p>
+    <form id="loginForm" novalidate><label for="pw">Contraseña del negocio</label>
+      <input id="pw" type="password" autocomplete="current-password" required>
+      <button class="btn" id="loginBtn" style="margin-top:14px">Entrar</button>
+      <p class="err-msg" id="loginErr" role="alert"></p></form>
+    <p class="hint" style="margin-top:4px">¿Buscas tu cita como cliente? <a href="/mi-cita">Consulta tu cita aquí</a>.</p>
   </section>
 
   <div id="app" class="hidden">
@@ -84,6 +90,17 @@
           <div class="svc-head" aria-hidden="true"><span>Servicio</span><span>Duración (min)</span><span>Precio</span><span>Anticipo</span><span></span></div>
           <div id="svcList"></div>
         </section>
+        <section class="card" id="secCard">
+          <h2>Seguridad</h2>
+          <p class="hint" id="pwLocked" style="margin:0" hidden>En la demo pública la contraseña no se puede cambiar, para que el jurado siempre pueda entrar.</p>
+          <div id="pwForm" class="fgrid">
+            <div><label for="pwCur">Contraseña actual</label><input id="pwCur" type="password" autocomplete="current-password"></div>
+            <div><label for="pwNew">Nueva contraseña</label><input id="pwNew" type="password" autocomplete="new-password" minlength="8" placeholder="Mínimo 8 caracteres"></div>
+            <div class="full" style="display:flex;gap:12px;align-items:center;margin-top:12px;flex-wrap:wrap">
+              <button type="button" class="btn ghost sm" id="pwSave">Cambiar contraseña</button>
+              <span class="err-msg" id="pwErr" role="alert" style="margin:0"></span></div>
+          </div>
+        </section>
         <div class="savebar">
           <p class="err-msg" id="cfgErr" role="alert"></p>
           <button class="btn" id="cfgSave" style="width:auto;min-width:200px">Guardar cambios</button>
@@ -96,18 +113,25 @@
 <script>
 const $ = (s) => document.querySelector(s);
 const fmt = (n) => n.toLocaleString('es-MX', { style: 'currency', currency: 'MXN', minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 });
-let key = sessionStorageGet('aparta_key') || new URLSearchParams(location.search).get('key') || '';
 let flashId = null, started = false, cfg = null;
-function sessionStorageGet(k){ try { return sessionStorage.getItem(k); } catch { return null; } }
-function sessionStorageSet(k,v){ try { sessionStorage.setItem(k,v); } catch {} }
 let toastT; function toast(t){ const el=$('#toast'); el.textContent=t; el.classList.add('show'); clearTimeout(toastT); toastT=setTimeout(()=>el.classList.remove('show'),3500); }
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const api = (p, opt = {}) => fetch(p + (p.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(key), { ...opt, headers: { 'Content-Type': 'application/json', ...(opt.headers||{}) } });
+async function api(p, opt = {}) {
+  const r = await apFetch(p, opt);
+  if (r.status === 401 && started) showLogin('Tu sesión terminó. Vuelve a entrar.');
+  return r;
+}
+let es = null;
+function showLogin(msg) {
+  started = false; es?.close(); es = null;
+  $('#app').classList.add('hidden'); $('#live').classList.add('hidden'); $('#logout').classList.add('hidden');
+  $('#login').classList.remove('hidden'); $('#loginErr').textContent = msg || ''; $('#pw').value = ''; $('#pw').focus();
+}
 const fdate = (d) => new Date(d+'T12:00:00Z').toLocaleDateString('es-MX',{weekday:'short',day:'numeric',month:'short',timeZone:'UTC'});
 
 const badge = (b) => b.status === 'confirmed'
     ? (b.attendance === 'arrived' ? '<span class="pill ok">Llegó</span>' : b.attendance === 'noshow' ? '<span class="pill demo">No llegó</span>' : '<span class="pill ok">Confirmada</span>')
-  : (b.status === 'expired' || b.expired) ? '<span class="pill err">Vencida</span>' : '<span class="pill warn">Esperando pago</span>';
+  : b.status === 'refund_needed' ? '<span class="pill err">Pagó sin lugar · reembolsar</span>' : b.status === 'cancelled' ? '<span class="pill">Cancelada</span>' : (b.status === 'expired' || b.expired) ? '<span class="pill err">Vencida</span>' : '<span class="pill warn">Esperando pago</span>';
 
 function reminderLink(b) {
   if (!b.phone) return '';
@@ -127,13 +151,13 @@ function actions(b) {
 
 async function load() {
   const r = await api('/api/admin/bookings');
-  if (r.status === 401) { $('#login').classList.remove('hidden'); $('#app').classList.add('hidden'); return false; }
+  if (!r.ok) return false;
   const d = await r.json();
-  $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
   $('#kConf').textContent = d.stats.confirmed; $('#kPend').textContent = d.stats.pending; $('#kCash').textContent = fmt(d.stats.collected);
   $('#kProt').textContent = fmt(d.stats.protected);
   $('#kProtNote').textContent = d.stats.noShows ? `${d.stats.noShows} ${d.stats.noShows === 1 ? 'cita' : 'citas'} sin llegar, anticipo conservado` : 'Marca quién no llegó';
-  const rows = d.bookings.filter(b => b.status !== 'expired' && !b.expired).concat(d.bookings.filter(b => b.status === 'expired' || b.expired));
+  const inactive = (b) => b.status === 'expired' || b.expired || b.status === 'cancelled';
+  const rows = d.bookings.filter(b => !inactive(b)).concat(d.bookings.filter(inactive));
   $('#rows').innerHTML = rows.length ? rows.map(b => `
     <tr class="${b.id===flashId?'flash':''}">
       <td>${fdate(b.date)}</td>
@@ -204,9 +228,16 @@ $('#tabConfig').onclick = () => showTab('config');
 
 async function start() {
   if (started) return;
-  if (!(await load())) return;
-  started = true; loadConfig();
-  const es = new EventSource(`/api/admin/events?key=${encodeURIComponent(key)}`);
+  let sess;
+  try { sess = await apFetch('/api/admin/session'); } catch { return; }
+  if (!sess.ok) return showLogin();
+  const info = await sess.json();
+  $('#pwLocked').hidden = !info.passwordLocked; $('#pwForm').hidden = !!info.passwordLocked;
+  started = true;
+  $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
+  $('#live').classList.remove('hidden'); $('#logout').classList.remove('hidden');
+  await load(); loadConfig();
+  es = new EventSource('/api/admin/events');
   es.onopen = () => { $('#live').textContent = 'En vivo'; $('#live').className = 'pill ok'; };
   es.onerror = () => { $('#live').textContent = 'Reconectando…'; $('#live').className = 'pill warn'; };
   es.addEventListener('update', (e) => {
@@ -215,8 +246,28 @@ async function start() {
     load();
   });
 }
-$('#loginForm').onsubmit = (e) => { e.preventDefault(); key = $('#pw').value; sessionStorageSet('aparta_key', key);
-  load().then(ok => { if (ok) start(); else $('#loginErr').textContent = 'Contraseña incorrecta.'; }); };
+$('#loginForm').onsubmit = async (e) => {
+  e.preventDefault(); $('#loginErr').textContent = '';
+  if (!$('#pw').value) { $('#loginErr').textContent = 'Escribe tu contraseña.'; return; }
+  $('#loginBtn').disabled = true; $('#loginBtn').textContent = 'Entrando…';
+  try {
+    const r = await apFetch('/api/admin/login', { method: 'POST', body: JSON.stringify({ password: $('#pw').value }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { $('#loginErr').textContent = d.error || 'No pudimos entrar.'; $('#pw').select(); return; }
+    await start();
+  } catch {} finally { $('#loginBtn').disabled = false; $('#loginBtn').textContent = 'Entrar'; }
+};
+$('#logout').onclick = async () => {
+  try { await apFetch('/api/admin/logout', { method: 'POST' }); } catch {}
+  showLogin(); toast('Cerraste sesión.');
+};
+$('#pwSave').onclick = async () => {
+  $('#pwErr').textContent = '';
+  const r = await api('/api/admin/password', { method: 'PUT', body: JSON.stringify({ current: $('#pwCur').value, next: $('#pwNew').value }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { $('#pwErr').textContent = d.error || 'No se pudo cambiar.'; return; }
+  $('#pwCur').value = ''; $('#pwNew').value = ''; toast('Contraseña actualizada. Se cerraron las otras sesiones.');
+};
 $('#rows').onclick = async (e) => {
   const b = e.target.closest('[data-att]'); if (!b) return;
   const value = b.getAttribute('aria-pressed') === 'true' ? null : b.dataset.v;

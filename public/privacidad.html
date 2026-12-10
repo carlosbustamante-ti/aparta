@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Aviso de privacidad · Aparta</title>
+<meta name="description" content="Aviso de privacidad simplificado de Aparta.">
+<link rel="preload" href="/fonts/dmsans-var.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css">
+<script src="/app.js"></script>
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<meta name="theme-color" content="#0F5C45">
+</head>
+<body>
+<main class="wrap">
+  <header class="top">
+    <a class="logo" href="/"><img src="/brand/aparta-horizontal-color.svg" alt="Aparta, ir al inicio" width="84" height="30"></a>
+    <a class="btn ghost sm" href="/">Apartar una cita</a>
+  </header>
+  <article class="card prose">
+    <h1>Aviso de privacidad simplificado</h1>
+    <p class="hint" style="margin-top:0">Versión de demostración para el Hackatón México 2026.</p>
+    <h2>Quién es responsable</h2>
+    <p>El negocio donde apartas tu cita (por ejemplo, <strong id="biz">el negocio</strong>) es responsable de tus datos personales. Aparta es la herramienta que usa para recibir reservas y anticipos.</p>
+    <h2>Qué datos usamos</h2>
+    <ul><li>Tu nombre.</li><li>Tu número de WhatsApp o celular, si lo escribes (es opcional con pago por QR y necesario con cobro al celular).</li><li>El servicio, la fecha y la hora que eliges, y el estado de tu pago.</li></ul>
+    <p>No recibimos ni guardamos tus datos bancarios: el pago lo autorizas directamente en la app de tu banco, a través de CoDi.</p>
+    <h2>Para qué los usamos</h2>
+    <ul><li>Apartar y confirmar tu cita.</li><li>Generar el cobro CoDi de tu anticipo y confirmar que llegó.</li><li>Enviarte recordatorios de tu cita, si dejaste tu WhatsApp.</li></ul>
+    <h2>Con quién se comparten</h2>
+    <p>Solo con pey, el proveedor que genera el cobro CoDi, y con tu banco a través de CoDi, para procesar el pago. No vendemos tus datos ni los usamos para publicidad.</p>
+    <h2>Tus derechos</h2>
+    <p>Puedes pedir acceder a tus datos, corregirlos, cancelarlos u oponerte a su uso (derechos ARCO). Escríbele al negocio por su WhatsApp<span id="wa"></span> e indica tu código de cita.</p>
+  </article>
+  <footer class="foot"><a href="/mi-cita">Mi cita</a><a href="/ayuda">Ayuda</a><a href="/privacidad">Aviso de privacidad</a><a href="/negocio">¿Eres el negocio? Entra a tu panel</a></footer>
+</main>
+<script>
+apFetch('/api/config').then(r => r.json()).then(c => {
+  document.getElementById('biz').textContent = c.business.name;
+  const w = c.business.whatsapp; if (w) document.getElementById('wa').innerHTML = ` (<a href="https://wa.me/${w}">${w.replace(/^52/, '')}</a>)`;
+}).catch(() => {});
+</script>
+</body>
+</html>

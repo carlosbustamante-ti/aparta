@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mi cita · Aparta</title>
+<meta name="description" content="Consulta tu cita con tu código.">
+<link rel="preload" href="/fonts/dmsans-var.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css">
+<script src="/app.js"></script>
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<meta name="theme-color" content="#0F5C45">
+</head>
+<body>
+<main class="wrap">
+  <header class="top">
+    <a class="logo" href="/"><img src="/brand/aparta-horizontal-color.svg" alt="Aparta, ir al inicio" width="84" height="30"></a>
+    <a class="btn ghost sm" href="/">Apartar una cita</a>
+  </header>
+  <section class="card">
+    <h1>Consulta tu cita</h1>
+    <p class="sub">Escribe el código que recibiste al apartar. Empieza con <strong>AP-</strong>, por ejemplo AP-40396B.</p>
+    <form id="f" novalidate>
+      <label for="code">Código de cita</label>
+      <input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="9" placeholder="AP-40396B" required>
+      <button class="btn" id="go" style="margin-top:14px">Ver mi cita</button>
+      <p class="err-msg" id="err" role="alert"></p>
+    </form>
+  </section>
+  <footer class="foot"><a href="/mi-cita">Mi cita</a><a href="/ayuda">Ayuda</a><a href="/privacidad">Aviso de privacidad</a><a href="/negocio">¿Eres el negocio? Entra a tu panel</a></footer>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+$('#f').onsubmit = async (e) => {
+  e.preventDefault(); $('#err').textContent = '';
+  const code = $('#code').value.trim();
+  if (!code) { $('#err').textContent = 'Escribe tu código de cita.'; $('#code').focus(); return; }
+  $('#go').disabled = true; $('#go').textContent = 'Buscando…';
+  try {
+    const r = await apFetch('/api/lookup?code=' + encodeURIComponent(code));
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) { location.href = '/cita?id=' + encodeURIComponent(d.id); return; }
+    $('#err').textContent = d.error || 'No encontramos esa cita.'; $('#code').setAttribute('aria-invalid', 'true');
+  } catch {} finally { $('#go').disabled = false; $('#go').textContent = 'Ver mi cita'; }
+};
+</script>
+</body>
+</html>

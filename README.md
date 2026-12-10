@@ -35,6 +35,14 @@ Aparta convierte el anticipo en **un solo paso automático**:
 - **Recordatorios por WhatsApp:** si el cliente dejó su número, un botón abre WhatsApp con el recordatorio ya escrito.
 - **Mi negocio:** el negocio edita su nombre, dirección, WhatsApp, horario, días, minutos de apartado y sus servicios (duración, precio y anticipo) sin tocar código.
 - **Conciliación** contra las transacciones de pey.
+- **Sesión segura:** inicio de sesión con cookie firmada (HttpOnly), cierre de sesión, expiración a las 12 h, límite de intentos y cambio de contraseña (con hash scrypt).
+
+### Para el cliente
+
+- **Cambiar horario** mientras el pago está pendiente: el lugar se libera para alguien más.
+- **Mi cita** (`/mi-cita`): consulta tu cita con tu código `AP-XXXXXX`.
+- Si un pago llega tarde y el horario ya se ocupó, la cita queda marcada como **"Pagó sin lugar · reembolsar"**, tanto en el panel como en la página del cliente. Nunca se encima con otra cita.
+- **Ayuda** (`/ayuda`), **aviso de privacidad** (`/privacidad`), página 404 y avisos claros cuando no hay conexión.
 
 ## Cómo usa CoDi y el API de pey
 
@@ -83,7 +91,9 @@ Sin `PEY_API_KEY`, la app corre en **modo MOCK** con un botón "Simular pago". E
 | `PEY_BANK_ACCOUNT_ID` | Opcional: id de la cuenta CoDi a la que se deposita |
 | `DEMO_DEPOSIT` | Opcional: anticipo fijo para demos (p. ej. `0.01`) |
 | `DATABASE_URL` | Opcional: Postgres para persistencia (recomendado en producción) |
-| `ADMIN_PASSWORD` | Contraseña del panel `/negocio` (por defecto `demo1234`) |
+| `ADMIN_PASSWORD` | Contraseña inicial del panel `/negocio` (por defecto `demo1234`) |
+| `DEMO_LOCK_PASSWORD` | `1` para impedir cambiar la contraseña (demo pública) |
+| `SESSION_SECRET` | Opcional: secreto para firmar sesiones (si no, se genera y guarda en la base) |
 
 El webhook se configura en pey apuntando a `https://TU-DOMINIO/webhooks/pey`.
 
